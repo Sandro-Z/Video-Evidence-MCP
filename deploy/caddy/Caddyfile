@@ -22,10 +22,14 @@
             fields {
                 request>headers>Authorization delete
                 request>headers>Cookie delete
+                request>headers>Referer delete
+                resp_headers>Location delete
+                resp_headers>Set-Cookie delete
                 request>uri query {
                     replace access_token REDACTED
                     replace token REDACTED
                     replace code REDACTED
+                    replace state REDACTED
                 }
             }
         }

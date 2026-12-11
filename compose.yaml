@@ -1,7 +1,7 @@
 name: video-evidence-mcp
 
 x-common-env: &common-env
-  DATA_DIR: /data/video-evidence-mcp/app
+  DATA_DIR: &service-data-dir /data/video-evidence-mcp/app
   REDIS_URL: redis://redis:6379/0
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   ANALYSIS_CONCURRENCY: ${ANALYSIS_CONCURRENCY:-1}
@@ -149,10 +149,14 @@ services:
   mcp-public:
     profiles: ["public"]
     image: video-evidence-mcp:0.1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
     restart: unless-stopped
     environment:
       <<: *common-env
-      AUTH_MODE: oidc
+      AUTH_MODE: ${MCP_PUBLIC_AUTH_MODE:-oidc}
+      REQUIRE_AUTH: "true"
       HOST: 0.0.0.0
       PORT: 8787
       PUBLIC_BASE_URL: https://${DOMAIN:-example.invalid}
@@ -161,6 +165,14 @@ services:
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
       OIDC_REQUIRED_SCOPES: ${OIDC_REQUIRED_SCOPES:-video:read}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OAUTH_CONFIG_URL: ${OAUTH_CONFIG_URL:-}
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:-}
+      OAUTH_UPSTREAM_AUDIENCE: ${OAUTH_UPSTREAM_AUDIENCE:-}
+      OAUTH_SCOPES: ${OAUTH_SCOPES:-openid}
+      FASTMCP_HOME: *service-data-dir
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-30}
+      MAX_HTTP_CONCURRENCY: ${MAX_HTTP_CONCURRENCY:-8}
     volumes:
       - *youtube-cookie-volume
       - type: bind

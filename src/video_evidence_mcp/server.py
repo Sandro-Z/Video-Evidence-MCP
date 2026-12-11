@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal, cast
+from urllib.parse import urlsplit
 
 import uvicorn
 from mcp.server import MCPServer
@@ -16,8 +17,14 @@ from mcp.types import CallToolResult, ContentBlock, ImageContent, TextContent, T
 from pydantic import BaseModel, Field, HttpUrl, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp
 
-from video_evidence_mcp.auth import PublicSecurityMiddleware
+from video_evidence_mcp.auth import (
+    MCP_PATH,
+    RESOURCE_METADATA_PATH,
+    PublicSecurityMiddleware,
+    create_oauth_proxy,
+)
 from video_evidence_mcp.cache import EvidenceCache
 from video_evidence_mcp.config import Settings, get_settings
 from video_evidence_mcp.jobs import JobStore, RedisJobQueue
@@ -480,30 +487,33 @@ def create_server(settings: Settings | None = None) -> tuple[MCPServer, Runtime]
             status_code=status,
         )
 
-    @mcp.custom_route(  # type: ignore[untyped-decorator]
-        "/.well-known/oauth-protected-resource/mcp", methods=["GET"]
-    )
-    async def protected_resource(_request: Request) -> Response:
-        if settings.auth_mode != "oidc":
-            return JSONResponse({"error": "not_configured"}, status_code=404)
-        return JSONResponse(
-            {
-                "resource": f"{settings.public_base_url}/mcp",
-                "authorization_servers": [settings.oidc_issuer],
-                "scopes_supported": settings.oidc_required_scopes.split(),
-                "bearer_methods_supported": ["header"],
-            }
-        )
+    if settings.auth_mode == "oidc":
+
+        @mcp.custom_route(RESOURCE_METADATA_PATH + MCP_PATH, methods=["GET"])
+        @mcp.custom_route(RESOURCE_METADATA_PATH, methods=["GET"])
+        async def protected_resource(_request: Request) -> Response:
+            return JSONResponse(
+                {
+                    "resource": f"{settings.public_base_url}{MCP_PATH}",
+                    "authorization_servers": [settings.oidc_issuer],
+                    "scopes_supported": settings.required_scopes,
+                    "bearer_methods_supported": ["header"],
+                }
+            )
 
     _enforce_strict_tool_inputs(mcp)
     return mcp, runtime
 
 
-def create_app(settings: Settings | None = None) -> object:
+def create_app(settings: Settings | None = None) -> ASGIApp:
     settings = settings or get_settings()
     mcp, _runtime = create_server(settings)
     hosts = ["127.0.0.1", "localhost", "[::1]", "127.0.0.1:*", "localhost:*"]
+    hosts.append("[::1]:*")
     origins: list[str] = []
+    if settings.public_base_url:
+        hosts.append(urlsplit(settings.public_base_url).netloc)
+        origins.append(settings.public_base_url)
     if settings.domain:
         hosts.extend([settings.domain, f"{settings.domain}:*"])
         origins.append(f"https://{settings.domain}")
@@ -514,7 +524,10 @@ def create_app(settings: Settings | None = None) -> object:
         transport_security=security,
         host=settings.host,
     )
-    return PublicSecurityMiddleware(app, settings)
+    oauth_proxy = create_oauth_proxy(settings) if settings.auth_mode == "oauth" else None
+    if oauth_proxy is not None:
+        app.routes.extend(oauth_proxy.get_routes(MCP_PATH))
+    return PublicSecurityMiddleware(app, settings, oauth_proxy)
 
 
 app = create_app()

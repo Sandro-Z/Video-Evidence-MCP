@@ -56,7 +56,7 @@ curl --fail http://127.0.0.1:8787/healthz
 curl --fail http://127.0.0.1:8787/readyz
 ```
 
-No inbound home-network port is opened. Do not change the Compose port mapping to `0.0.0.0:8787` while `AUTH_MODE=none`.
+直接启动 MCP 进程时，默认监听 `0.0.0.0:8787`。`AUTH_MODE=none` 默认仅接受回环来源。Compose 本地服务在容器内监听所有接口，通过宿主机的 `127.0.0.1:8787` 提供本地访问。
 
 If both `getent ahosts www.youtube.com` and `getent ahosts www.bilibili.com` return synthetic `198.18.x.x` addresses because this host uses a trusted transparent DNS proxy, set `TRUSTED_DNS_PROXY_CIDR=198.18.0.0/15` in the local ignored `.env`. Leave it empty on ordinary DNS.
 
@@ -150,17 +150,38 @@ codex plugin marketplace add /absolute/path/to/video-evidence-mcp
 
 After changes, run the cachebuster helper from the installed `plugin-creator` skill and reinstall the plugin; start a new thread so refreshed skill instructions are loaded.
 
-## Optional public HTTPS/OAuth profile
+## 公网 HTTPS + OAuth
 
-Do not write a password system for this service. Configure a mature external OAuth 2.1/OIDC provider that supports Authorization Code, PKCE S256, the MCP `resource` parameter/audience, required scopes, and either preferred CIMD (`none` or `private_key_jwt`) or DCR. The provider—not this repository—owns login, consent, CIMD/DCR, token issuance, and account security.
+公网入口为 `https://你的域名/mcp`，使用 Streamable HTTP。Caddy 在宿主机的 80 和 443 端口接入，将请求转发到监听 `0.0.0.0:8787` 的 `mcp-public` 服务。将域名的 DNS 记录指向主机，并确保 Caddy 可以完成证书验证及接收 HTTPS 请求。
 
-Set `DOMAIN`, `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_REQUIRED_SCOPES`, and optionally `OIDC_JWKS_URL`, point public DNS at the server, and explicitly start only the public services:
+### 使用 OAuth 代理
 
-```bash
-sudo docker compose --profile public up -d --build redis mcp-public worker-public caddy
+在身份提供商中注册一个 OIDC Web 应用，启用授权码及 PKCE，将回调地址设为 `https://你的域名/auth/callback`，并设置有权登录的用户或组织。将以下配置写入本机的 `.env`，同时填入该应用的 `OAUTH_CLIENT_SECRET`。
+
+```dotenv
+DOMAIN=mcp.example.com
+MCP_PUBLIC_AUTH_MODE=oauth
+OAUTH_CONFIG_URL=https://login.example.com/.well-known/openid-configuration
+OAUTH_CLIENT_ID=your-oidc-client-id
+OAUTH_SCOPES=openid
 ```
 
-Caddy obtains HTTPS automatically. The MCP endpoint is `https://<domain>/mcp`; metadata is at `https://<domain>/.well-known/oauth-protected-resource/mcp`. Validate the issuer discovery document advertises Authorization Code, PKCE S256, CIMD or DCR as selected, and correct token authentication methods. Validate tokens include the configured audience and scopes. Never expose the private `mcp` service or use `AUTH_MODE=none` on a public listener.
+代理验证签发给 Web 应用的 ID 令牌，并向 MCP 客户端签发绑定此服务地址的访问令牌。支持远程 MCP OAuth 的客户端可填写 `https://你的域名/mcp`，使用客户端 ID 元数据文档（CIMD）或动态客户端注册（DCR），再以授权码和 PKCE 登录。[MCP 授权规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+
+### 直接使用兼容 MCP 的身份提供商
+
+设置 `MCP_PUBLIC_AUTH_MODE=oidc`、`DOMAIN`、`OIDC_ISSUER`，以及专用于此 MCP 服务的 `OIDC_AUDIENCE`。身份提供商负责客户端注册、用户登录和签发 JWT 访问令牌。默认权限范围为 `video:read`，可用 `OIDC_REQUIRED_SCOPES` 调整。可用 `OIDC_JWKS_URL` 覆盖签名密钥发现地址。
+
+### 启动并检查
+
+首次部署时，先按 [Local start](#local-start) 准备宿主机数据目录。
+
+```bash
+docker compose --profile public build mcp-public
+docker compose --profile public up -d caddy worker-public
+```
+
+验证 `/healthz` 返回 200，以及未携带访问令牌的 `/mcp` 请求返回带 `WWW-Authenticate` 的 401。
 
 ## Maintenance and operations
 

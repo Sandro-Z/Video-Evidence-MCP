@@ -1,12 +1,42 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _https_url(value: str | None, name: str, *, origin: bool = False) -> str:
+    try:
+        url = urlsplit(value or "")
+        port = url.port
+    except ValueError:
+        url, port = urlsplit(""), None
+    if (
+        not value
+        or not value.isascii()
+        or any(char.isspace() or ord(char) < 32 for char in value)
+        or url.scheme != "https"
+        or not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or any(char in value for char in "?#\\")
+        or port == 0
+        or (origin and url.path not in {"", "/"})
+    ):
+        suffix = " origin without a path" if origin else " URL"
+        raise ValueError(f"{name} must be an HTTPS{suffix}")
+    if not origin:
+        return value
+    authority = url.netloc.lower()
+    if port == 443:
+        authority = authority.rsplit(":", 1)[0]
+    return f"https://{authority}"
 
 
 class Settings(BaseSettings):
@@ -15,10 +45,12 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        hide_input_in_errors=True,
     )
 
-    auth_mode: Literal["none", "oidc"] = "none"
-    host: str = "127.0.0.1"
+    auth_mode: Literal["none", "oidc", "oauth"] = "none"
+    require_auth: bool = False
+    host: str = "0.0.0.0"
     trusted_loopback_proxy: bool = False
     trusted_dns_proxy_cidr: str | None = None
     port: int = Field(8787, ge=1, le=65535)
@@ -48,6 +80,11 @@ class Settings(BaseSettings):
     oidc_audience: str | None = None
     oidc_required_scopes: str = "video:read"
     oidc_jwks_url: str | None = None
+    oauth_config_url: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: SecretStr | None = None
+    oauth_upstream_audience: str | None = None
+    oauth_scopes: str = "openid"
     rate_limit_per_minute: int = Field(30, ge=1, le=10000)
     max_http_concurrency: int = Field(8, ge=1, le=128)
 
@@ -58,26 +95,31 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_network_auth(self) -> Settings:
-        is_loopback = self.host in {"127.0.0.1", "::1", "localhost"}
-        if self.auth_mode == "none" and not is_loopback and not self.trusted_loopback_proxy:
-            raise ValueError(
-                "AUTH_MODE=none requires loopback or TRUSTED_LOOPBACK_PROXY=true behind a loopback-only port"
-            )
+        if self.require_auth and self.auth_mode == "none":
+            raise ValueError("Public MCP requires AUTH_MODE=oidc or AUTH_MODE=oauth")
+        if self.auth_mode != "none":
+            self.public_base_url = _https_url(self.public_base_url, "PUBLIC_BASE_URL", origin=True)
+            scopes = self.required_scopes
+            if not scopes or any(
+                not re.fullmatch(r"[\x21\x23-\x5b\x5d-\x7e]+", scope) for scope in scopes
+            ):
+                raise ValueError("OAuth scopes must be space-delimited OAuth scope tokens")
         if self.auth_mode == "oidc":
-            missing = [
-                name
-                for name, value in {
-                    "PUBLIC_BASE_URL": self.public_base_url,
-                    "OIDC_ISSUER": self.oidc_issuer,
-                    "OIDC_AUDIENCE": self.oidc_audience,
-                }.items()
-                if not value
-            ]
-            if missing:
-                raise ValueError(f"OIDC mode requires: {', '.join(missing)}")
-            assert self.public_base_url is not None
-            if not self.public_base_url.startswith("https://"):
-                raise ValueError("PUBLIC_BASE_URL must use HTTPS in OIDC mode")
+            self.oidc_issuer = _https_url(self.oidc_issuer, "OIDC_ISSUER")
+            if not self.oidc_audience or not self.oidc_audience.strip():
+                raise ValueError("OIDC mode requires OIDC_AUDIENCE for this MCP resource")
+            if self.oidc_jwks_url:
+                self.oidc_jwks_url = _https_url(self.oidc_jwks_url, "OIDC_JWKS_URL")
+        if self.auth_mode == "oauth":
+            self.oauth_config_url = _https_url(self.oauth_config_url, "OAUTH_CONFIG_URL")
+            if (
+                not self.oauth_client_id
+                or not self.oauth_client_id.strip()
+                or not self.oauth_client_secret
+            ):
+                raise ValueError("OAuth mode requires OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET")
+            if "openid" not in scopes:
+                raise ValueError("OAuth mode requires the openid scope in OAUTH_SCOPES")
         if self.openai_vision_enabled and self.openai_api_key is None:
             raise ValueError("OPENAI_API_KEY is required when OPENAI_VISION_ENABLED=true")
         if self.youtube_cookies_file is not None:
@@ -98,6 +140,11 @@ class Settings(BaseSettings):
             ) or not trusted_network.subnet_of(benchmark_network):
                 raise ValueError("TRUSTED_DNS_PROXY_CIDR may only select a subnet of 198.18.0.0/15")
         return self
+
+    @property
+    def required_scopes(self) -> list[str]:
+        scopes = self.oauth_scopes if self.auth_mode == "oauth" else self.oidc_required_scopes
+        return scopes.split()
 
     @property
     def database_path(self) -> Path:

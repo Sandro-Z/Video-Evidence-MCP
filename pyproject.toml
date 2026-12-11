@@ -11,9 +11,10 @@ requires-python = ">=3.12,<3.13"
 license = {text = "MIT"}
 dependencies = [
   "faster-whisper>=1.2,<2",
+  "fastmcp-slim[server]==4.2.8",
   "httpx>=0.28,<1",
   "joserfc>=1.7,<2",
-  "mcp[cli]>=2.0,<3",
+  "mcp[cli]>=2.3,<3",
   "numpy>=2.2,<3",
   "pillow>=11,<13",
   "playwright>=1.54,<2",
@@ -21,7 +22,7 @@ dependencies = [
   "pydantic-settings>=2.10,<3",
   "rapidocr-onnxruntime>=1.4,<2",
   "redis>=6,<8",
-  "starlette>=0.47,<1",
+  "starlette>=1.0.1,<2",
   "uvicorn[standard]>=0.35,<1",
   "yt-dlp[default,deno]>=2025.7.21",
 ]
